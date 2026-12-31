@@ -187,14 +187,14 @@ input.txt:focus{border-color:rgba(232,192,122,.55);background:rgba(255,240,220,.
   <div class="stage" id="stage"><canvas id="cv"></canvas></div>
 
   <div class="console">
-    <div class="mHead"><span>发射道 · <b>松手放珠</b></span><span class="val" id="meterVal">0</span></div>
+    <div class="mHead"><span>弹簧发射道 · <b>松手发射</b></span><span class="val" id="meterVal">0</span></div>
     <div class="meter">
       <div class="mFill" id="mFill"></div>
       <div class="mTicks"></div>
       <div class="needle" id="needle" style="left:0%"></div>
     </div>
     <div class="mScale"><span>轻</span><span>中</span><span>重</span></div>
-    <button class="throwBtn" id="throwBtn">按住蓄力 · 松手落珠<span class="sub">每组一位代表 · 一珠定成败</span></button>
+    <button class="throwBtn" id="throwBtn">按住蓄力 · 松手发射<span class="sub">每组一位代表 · 一珠定成败</span></button>
     <div class="ctrlRow">
       <div class="grp"><span class="lb">组数</span><button id="btnMinus" aria-label="减少组数">−</button><b id="gcNum">6</b><button id="btnPlus" aria-label="增加组数">+</button></div>
       <button class="chip" id="btnClearOne">清本局</button>
@@ -240,7 +240,7 @@ var S = {
   groupCount:6, groups:[], cur:0,
   playing:false, trial:false, busy:false,
   holding:false, power:0, dir:1, speed:0.08, raf:0, lastTs:0,
-  slots:[], phase:'idle', ball:null, launchX:0, wind:0, t:0, hint:0
+  slots:[], phase:'idle', ball:null, launchX:0, wind:0, t:0, hint:0, compress:0, rebounces:0, launchV0:0, hitIdx:undefined
 };
 
 /* ==================== DOM ==================== */
@@ -251,7 +251,8 @@ var overlay=$('overlay'), card=$('card'), hudWho=$('hudWho'), brandEl=$('brand')
 
 /* ==================== 几何 ==================== */
 var CW=0, CH=0, DPR=1;
-var G={left:0,right:0,top:0,rail:0,holeY:0,binW:0,pegs:[],posts:[],binX:[]};
+var G={left:0,right:0,top:0,rail:0,holeY:0,binW:0,pegs:[],posts:[],binX:[],
+  boardR:0,laneW:0,laneL:0,laneX:0,divX:0,divTop:0,wallT:0,arcR:0,laneBottom:0,plungerRest:0,compressMax:0};
 
 function resize(){
   var r=stageEl.getBoundingClientRect();
@@ -264,7 +265,15 @@ function resize(){
 }
 function buildLayout(){
   var padX=Math.max(12, CW*0.042);
-  G.left=padX; G.right=CW-padX;
+  G.left=padX; G.boardR=CW-padX;          // 台面内沿右界（含发射道）
+  var br=Math.max(10, Math.min(15, CW*0.0185));
+  G.ballR=br;
+  G.wallT=Math.max(5, Math.min(8, CW*0.006));
+  G.laneW=Math.max(br*2.45, Math.min(64, CW*0.058));   // 右侧弹簧发射道净宽
+  G.laneL=G.boardR-G.laneW;               // 发射道内沿左界
+  G.divX=G.laneL-G.wallT*0.5;             // 隔墙中心线
+  G.right=G.laneL-G.wallT;                // 落字区右界（隔墙左面）
+  G.laneX=(G.laneL+G.boardR)/2;           // 发射道中线
   G.top=CH*0.082;
   G.rail=CH-Math.max(60, CH*0.155);
   G.holeY=G.rail+Math.max(15, CH*0.034);
@@ -272,17 +281,26 @@ function buildLayout(){
   G.binX=[];
   for(var i=0;i<9;i++) G.binX.push(G.left+G.binW*(i+0.5));
 
-  /* 标准交错钉阵：奇偶行错半格，铺满整个台面高度 */
-  var br=Math.max(10, Math.min(15, CW*0.0185));
-  G.ballR=br;
+  /* 拱顶圆角：珠子沿发射道打上去，撞到右上圆角被带向左，再掉进钉阵 */
+  G.arcR=Math.max(44, Math.min(88, CW*0.075));
+  // 发射道底 / 弹簧
+  G.laneBottom=Math.min(CH-6, G.holeY+Math.max(8, CH*0.022));
+  G.plungerRest=Math.max(9, CH*0.022);    // 弹簧自由高度
+  G.compressMax=Math.max(14, CH*0.036);   // 拉满时压缩行程
+  // 隔墙顶：要比球在发射道里撞拱顶的位置略低，球才翻得过墙顶进钉阵
+  var dxTop=G.laneX-(G.boardR-G.arcR);
+  var yHit=(dxTop<G.arcR-1)? (G.top+G.arcR-Math.sqrt(Math.max(1,(G.arcR-br)*(G.arcR-br)-dxTop*dxTop))) : (G.top+G.arcR);
+  G.divTop=Math.min(G.rail-G.ballR*4, yHit+br+G.wallT*0.5+Math.max(4, CH*0.010));   // 墙帽要低于球从拱顶翻过来的下沿，球才翻得过去
+
+  /* 标准交错钉阵：奇偶行错半格（1、3、5、7…／2、4、6、8…），铺满整个台面高度 */
   var pr=Math.max(3.0, Math.min(4.6, CW*0.0040));
   var plateH=Math.min(G.binW*0.66,46)*1.46+16;
   G.plateTop=G.rail-plateH;
-  var rows=6, pegs=[];
+  var rows=4, pegs=[];
   var sp=G.binW*0.62;
-  var yFirst=G.top+36, yLast=G.plateTop-26;
+  var yFirst=G.top+CH*0.268, yLast=G.plateTop-26;
   var rowGap=(yLast-yFirst)/(rows-1);
-  G.pegSp=sp; G.pegGap=rowGap;
+  G.pegSp=sp; G.pegGap=rowGap; G.pegY0=yFirst;
   for(var r2=0;r2<rows;r2++){
     var y=yFirst+rowGap*r2;
     var off=(r2%2===0)? 0 : sp*0.5;
@@ -292,14 +310,20 @@ function buildLayout(){
       pegs.push({x:x+(Math.random()-0.5)*sp*0.05, y:y+(Math.random()-0.5)*rowGap*0.06, r:pr*(0.94+Math.random()*0.12)});
     }
   }
+  // 铜钱弹力柱：打中了会被猛弹出去（力度随机），把球甩到台面另一半
+  var pw=G.right-G.left;
+  var cr=Math.max(10, Math.min(16, CW*0.0145));
+  var bumps=[];   // （先不放铜钱弹力柱：试纯飞行+钉阵；要加再开）
+  pegs=pegs.filter(function(q){
+    for(var bi=0;bi<bumps.length;bi++){
+      var bq=bumps[bi], ddx=q.x-bq.x, ddy=q.y-bq.y;
+      if(Math.sqrt(ddx*ddx+ddy*ddy) < bq.r+br+q.r*0.6) return false;
+    }
+    return true;
+  });
   G.pegs=pegs;
   G.pegBase=pegs.map(function(q){return {x:q.x,y:q.y,r:q.r};});
-  var fh=G.plateTop-G.top-46;
-  var cr=Math.max(9, Math.min(15, CW*0.0135));
-  G.posts=[
-    {x:G.left+G.binW*2.1, y:G.top+fh*0.42, r:cr},
-    {x:G.right-G.binW*2.1, y:G.top+fh*0.63, r:cr}
-  ];
+  G.posts=bumps;
 }
 
 /* ==================== 洗位 ==================== */
@@ -317,18 +341,27 @@ function rollSlots(){
   jitterPegs();
 }
 
-/* ==================== 蓄力 ==================== */
+/* ==================== 蓄力（拉弹簧） ==================== */
+function readyBall(){
+  S.compress=0; S.rebounces=0; S.launchV0=0; S.rail=null;
+  S.ball={x:G.laneX, y:G.laneBottom-G.plungerRest-G.ballR, vx:0, vy:0, r:G.ballR, trail:[], spin:0};
+  S.hitIdx=undefined;
+}
 function setPower(p){
   S.power=p;
   needle.style.left=p+'%'; mFill.style.width=p+'%';
   meterVal.textContent=String(Math.round(p)).padStart(2,'0');
-  if(S.phase==='charging') S.launchX=G.binX[Math.max(0,Math.min(8,Math.round(p/100*8)))];
+  if((S.phase==='charging'||S.phase==='ready') && S.ball){
+    S.compress=(S.phase==='charging')? p/100 : 0;
+    S.ball.x=G.laneX;
+    S.ball.y=G.laneBottom-G.plungerRest-G.compressMax*S.compress-S.ball.r;
+  }
 }
 function tick(ts){
   if(!S.holding) return;
   var dt=Math.min(48, ts-S.lastTs); S.lastTs=ts;
   var p=S.power+S.dir*S.speed*dt;
-  if(p>=100){p=100;S.dir=-1;} if(p<=0){p=0;S.dir=1;}
+  if(p>=100){p=100;} if(p<=0){p=0;}
   setPower(p);
   S.raf=requestAnimationFrame(tick);
 }
@@ -336,9 +369,9 @@ function startHold(){
   if(!S.playing||S.busy||S.holding) return;
   ac();
   S.holding=true; S.dir=1; S.phase='charging'; setPower(0);
-  S.speed=100/(920+Math.random()*520); S.lastTs=performance.now();
+  S.speed=100/950; S.lastTs=performance.now();
   throwBtn.classList.add('on');
-  throwBtn.innerHTML='放珠！<span class="sub">松手那一刻就是出口</span>';
+  throwBtn.innerHTML='拉满就放！<span class="sub">松手，弹簧把福珠打上去</span>';
   S.raf=requestAnimationFrame(tick);
   if(!animating) loop();
 }
@@ -346,16 +379,37 @@ function endHold(){
   if(!S.holding) return;
   S.holding=false; cancelAnimationFrame(S.raf);
   throwBtn.classList.remove('on'); throwBtn.disabled=true;
-  throwBtn.innerHTML='珠子在下落…<span class="sub">看它怎么弹</span>';
+  throwBtn.innerHTML='福珠打进台面了…<span class="sub">看它弹进哪个字</span>';
   launch();
 }
 function launch(){
-  var r=G.ballR||Math.max(8, Math.min(13, CW*0.0155));
-  var spread=(Math.random()+Math.random()+Math.random()-1.5)*G.binW*1.15;
-  var ex=Math.max(G.left+G.ballR*1.4, Math.min(G.right-G.ballR*1.4, S.launchX+spread));
-  S.ball={x:ex, y:G.top+10, vx:(Math.random()-0.5)*CH*0.10, vy:CH*0.30, r:r, trail:[], spin:0};
+  var p=S.power||0;
+  // 弹簧行程 → 出射速度：最轻也能把球送上拱顶并翻过去，最重沿拱顶甩到台面左半
+  var v0=CH*(2.62+1.45*p/100);
+  S.wind=(Math.random()*2-1)*0.85;   // 每一球海风都不同：吹左吹右、有大有小
+  S.launchV0=v0; S.launchP=p;
+  var r=G.ballR||15;
+  var free=Math.max(0,(G.laneW-2*r))*0.55;
+  S.ball={x:G.laneX+(Math.random()-0.5)*free,
+          y:G.laneBottom-G.plungerRest-G.ballR,
+          vx:(Math.random()-0.5)*v0*0.09,      // 弹簧角度微偏：左右各一点点
+          vy:-v0*(1-0.015*Math.random()),
+          r:r, trail:[], spin:0};
+  S.ball.progY=S.ball.y; S.ball.progT=0;
+  S.compress=0; S.rebounces=0; S.rail=null;
   S.phase='falling'; S.t=0;
   if(!animating) loop();
+}
+function relaunch(b,dt){
+  // 珠子没翻过隔墙、顺着发射道掉回弹簧上：弹簧再把它弹上去
+  // 每次回弹力度加一档、并且尽量贴着道中间走，避免撞到隔墙圆头又掉回来
+  S.rebounces=(S.rebounces||0)+1;
+  var v0=(S.launchV0||CH*2.3)*(1+0.12*S.rebounces);
+  b.y=G.laneBottom-G.plungerRest-b.r;
+  b.vy=-v0*(0.99-0.01*Math.random());
+  b.vx=(Math.random()-0.5)*v0*0.035;
+  b.trail.length=0;
+  b.contacting=false;
 }
 
 /* ==================== 物理 ==================== */
@@ -374,19 +428,39 @@ function step(dt){
   S.t+=dt;
   if(S.phase!=='falling') return;
   var b=S.ball; if(!b) return;
-  var g=CH*2.35;
+  if(S.rail){ railStep(dt); return; }
+  var g=CH*3.2;
   var mid0=G.top+(G.rail-G.top)*0.18, mid1=G.top+(G.rail-G.top)*0.72;
-  var inWind=b.y>mid0 && b.y<mid1;
+  var inWind=b.y>mid0 && b.y<mid1 && b.x<G.divX;
   b.vy+=g*dt;
-  if(inWind) b.vx+=S.wind*CW*1.2*dt;
+  if(inWind) b.vx+=S.wind*CW*1.5*dt;
   var lowY0=G.plateTop-56, lowY1=G.rail;
-  if(b.y>lowY0 && b.y<lowY1) b.vx+=(Math.random()-0.5)*CH*6.0*dt;   /* 落底前的最后一阵乱风 */
-  var capY=CH*2.35, capX=CW*0.85;
+  if(b.y>lowY0 && b.y<lowY1 && b.x<G.divX) b.vx+=(Math.random()-0.5)*CH*6.0*dt;   /* 落底前的最后一阵乱风 */
+  var capY=CH*4.2, capX=CW*2.0;
   if(b.vy>capY) b.vy=capY; if(b.vx>capX) b.vx=capX; if(b.vx<-capX) b.vx=-capX;
   b.x+=b.vx*dt; b.y+=b.vy*dt; b.spin=(b.spin||0)+b.vx*dt*0.06;
 
-  if(b.x-b.r<G.left){ b.x=G.left+b.r; b.vx=Math.abs(b.vx)*0.55+CW*(0.12+Math.random()*0.14); }
-  if(b.x+b.r>G.right){ b.x=G.right-b.r; b.vx=-Math.abs(b.vx)*0.55-CW*(0.12+Math.random()*0.14); }
+  // 升到发射道上端、碰到拱顶右上圆角 → 挂上拱顶导轨，顺着圆角拐向左边
+  if(b.x>G.divX && b.vy<0){
+    var rcR=G.arcR-b.r, cX=G.boardR-G.arcR, cY=G.top+G.arcR;
+    var ux=b.x-cX, uy=b.y-cY;
+    if(uy<0 && ux>0 && Math.sqrt(ux*ux+uy*uy)>=rcR-2.5){
+      S.rail={phi:Math.atan2(uy,ux), v:Math.sqrt(b.vx*b.vx+b.vy*b.vy)};
+      b.contacting=false; b.trail.length=0;
+      return;
+    }
+  }
+
+  var hitHard=0;
+  // 左右外墙
+  if(b.x-b.r<G.left){ b.x=G.left+b.r; b.vx=Math.abs(b.vx)*0.55+CW*(0.10+Math.random()*0.12); }
+  if(b.x+b.r>G.boardR){ b.x=G.boardR-b.r; b.vx=-Math.abs(b.vx)*0.35-CW*(0.04+Math.random()*0.05); }
+
+  // 拱顶（平顶 + 两个圆角）：从发射道打上来的球在右上圆角被带向左
+  hitHard|=domeCollide(b);
+
+  // 发射道隔墙（带圆头的竖墙）
+  hitHard|=dividerCollide(b);
 
   var obs=G.pegs.concat(G.posts), touched=false, maxVn=0;
   for(var i=0;i<obs.length;i++){
@@ -394,22 +468,24 @@ function step(dt){
     if(S.t>2.8 && p.y>b.y-1) continue;   /* 兜底：超时后只与上方的钉碰撞，保证一定落得下去 */
     if(d<min && d>0.001){
       var nx=dx/d, ny=dy/d;
-      if(p.split){
-        b.x=p.x+p.r*0.9; b.y=p.y+min*0.92;
-        var roomR=(G.right-p.x)/(G.right-G.left), roomL=1-roomR;
-        var pR=Math.max(0.12,Math.min(0.88,roomR/(roomL+roomR)));
-        b.vx=(Math.random()<pR?1:-1)*CH*(0.55+Math.random()*0.45);
-        b.vy=CH*(0.10+Math.random()*0.10);
-        touched=true; if(CH>maxVn) maxVn=CH*0.5;
+      b.x=p.x+nx*min; b.y=p.y+ny*min;
+      if(p.bump){
+        if(S.t-(p.hitT||-9)>0.22){
+          p.hitT=S.t; S.bumpT=performance.now();
+          var ang=Math.atan2(ny,nx)+(Math.random()-0.5)*2.2;
+          var sp2=CH*(1.35+Math.random()*1.05);
+          b.vx=Math.cos(ang)*sp2; b.vy=Math.sin(ang)*sp2;
+          if(b.vy>CH*0.2) b.vy=CH*0.2+Math.random()*CH*0.3;
+          b.flash=(b.flash||0)+1; touched=true; if(CH>maxVn) maxVn=CH*0.6;
+        }
         continue;
       }
-      b.x=p.x+nx*min; b.y=p.y+ny*min;
       var vn=b.vx*nx+b.vy*ny;
-      var e=(p.r>6?0.46:0.36)+Math.random()*0.10;
+      var e=(p.r>6?0.44:0.34)+Math.random()*0.08;
       var tx=-ny, ty=nx, vt=b.vx*tx+b.vy*ty;
       b.vx-=(1+e)*vn*nx; b.vy-=(1+e)*vn*ny;
-      b.vx-=vt*tx*0.38; b.vy-=vt*ty*0.38;
-      b.vx+=(Math.random()-0.5)*Math.max(CH*0.10, Math.abs(vn)*0.60);
+      b.vx-=vt*tx*0.40; b.vy-=vt*ty*0.40;
+      b.vx+=(Math.random()-0.5)*Math.max(CH*0.10, Math.abs(vn)*0.55);
       b.vy+=(Math.random()-0.5)*CH*0.04;
       if(Math.abs(nx)<0.30){
         /* 砸在钉顶上：横向推开，避免原地连弹 */
@@ -426,28 +502,121 @@ function step(dt){
   if(touched && !b.contacting){ playTick(maxVn); if(window.__rec) S.hitLog.push(S.t); }
   b.contacting=!!touched;
   var spd=Math.sqrt(b.vx*b.vx+b.vy*b.vy);
-  if(spd<CH*0.22){ b.stall=(b.stall||0)+dt; } else { b.stall=0; }
-  if((b.stall||0)>0.14){
-    b.vx=(Math.random()<0.5?-1:1)*CH*0.34;
-    b.vy=Math.max(b.vy, CH*0.10);
+  if(spd<CH*0.30){ b.stall=(b.stall||0)+dt; } else { b.stall=0; }
+  if((b.stall||0)>0.06){
+    b.vx=(Math.random()<0.5?-1:1)*CH*(0.34+Math.random()*0.25);
+    b.vy=Math.max(b.vy, CH*0.30);
     b.stall=0;
   }
   b.trail.push({x:b.x,y:b.y}); if(b.trail.length>12) b.trail.shift();
 
-  if(b.y+b.r>=G.rail){
-    var idx=Math.floor((b.x-G.left)/G.binW);
-    idx=Math.max(0,Math.min(8,idx));
-    var centerX=G.left+G.binW*(idx+0.5), gap=G.binW*0.34;
-    b.slides=(b.slides||0)+1;
-    if(Math.abs(b.x-centerX)<gap || b.slides>1){
-      S.phase='settling'; S.hitIdx=idx; S.settleAt=performance.now();
-      setTimeout(function(){ finish(idx); },380);
-    }else{
-      b.y=G.rail-b.r; b.vy=-Math.abs(b.vy)*0.38;
-      b.vx+=(b.x>centerX?1:-1)*CH*0.28*(0.5+Math.random());
+  // 卡在钉窝里不动：0.4 秒内没往下挪过半颗球 → 强制踢出来
+  if(b.x<G.divX && b.y>G.pegY0-G.ballR*1.5){
+    if(b.y>(b.progY||b.y)+3){ b.progY=b.y; b.progT=S.t; }
+    if(S.t-(b.progT||0)>0.40){
+      b.vx=(Math.random()<0.5?-1:1)*CH*(0.50+Math.random()*0.30);
+      b.vy=CH*0.55; b.progT=S.t; b.progY=b.y; b.stall=0;
+    }
+  }
+
+  if(b.x<G.divX){
+    // 落字区：到洞口线就进洞
+    if(b.y+b.r>=G.rail){
+      var idx=Math.floor((b.x-G.left)/G.binW);
+      idx=Math.max(0,Math.min(8,idx));
+      var centerX=G.left+G.binW*(idx+0.5), gap=G.binW*0.34;
+      b.slides=(b.slides||0)+1;
+      if(Math.abs(b.x-centerX)<gap || b.slides>1){
+        S.phase='settling'; S.hitIdx=idx; S.settleAt=performance.now();
+        setTimeout(function(){ finish(idx); },380);
+      }else{
+        b.y=G.rail-b.r; b.vy=-Math.abs(b.vy)*0.38;
+        b.vx+=(b.x>centerX?1:-1)*CH*0.28*(0.5+Math.random());
+      }
+    }
+  }else{
+    // 发射道：球顺着道掉回弹簧上，弹簧再弹一次
+    if(b.vy>0 && b.y+b.r>=G.laneBottom-G.plungerRest){
+      if((S.rebounces||0)>=3){
+        /* 兜底：连续几次都没翻过隔墙，就把它直接放到台面里，绝不死循环 */
+        b.x=G.right-G.binW*1.3; b.y=G.top+G.arcR*0.9; b.vx=-CH*0.35; b.vy=CH*0.12; b.trail.length=0;
+      } else relaunch(b,dt);
     }
   }
   if(S.t>1.7 && S.phase==='falling'){ b.vy+=CH*3.0*dt; }  /* 超时提重力，不直接给分 */
+  if(S.t>2.2 && S.phase==='falling'){ b.vx*=(1-1.1*dt); }   /* 拖太久就把横向乱弹收住，让它落下去 */
+}
+function railStep(dt){
+  var b=S.ball, q=S.rail, Rc=G.arcR, rho=Rc-b.r;
+  var cX=G.boardR-Rc, cY=G.top+Rc;
+  var g=CH*3.2;
+  q.v=Math.max(0, q.v - g*Math.cos(q.phi)*dt);
+  q.v*=(1-0.22*dt);
+  q.phi-=(q.v/rho)*dt;
+  if(q.phi<=-Math.PI/2){
+    // 滑到拱顶正上方，带着向下的初速度朝左飞出去
+    b.x=cX; b.y=cY-rho;
+    S.rail=null; b.trail.length=0;
+    // 蓄力越满，拱顶甩出去越快越远；弹簧角度每球有点随机偏差
+    var ang=(Math.random()-0.5)*0.46;
+    var spd=CH*(0.55+5.80*S.launchP/100)*(0.80+Math.random()*0.40);
+    b.vx=-spd*Math.cos(ang);
+    b.vy=spd*Math.sin(ang)+ (Math.random()-0.5)*CH*0.08;
+    if(Math.abs(b.vx)<CH*0.25) b.vx=-CH*0.25;
+    return;
+  }
+  if(q.v<=CH*0.10){
+    // 没劲了，停在弧上直接掉下来
+    b.x=cX+rho*Math.cos(q.phi); b.y=cY+rho*Math.sin(q.phi);
+    b.vx=-q.v; b.vy=0; S.rail=null; return;
+  }
+  b.x=cX+rho*Math.cos(q.phi); b.y=cY+rho*Math.sin(q.phi);
+  b.vx=q.v*Math.sin(q.phi); b.vy=-q.v*Math.cos(q.phi);
+  b.trail.push({x:b.x,y:b.y}); if(b.trail.length>12) b.trail.shift();
+}
+function domeCollide(b){
+  var r=b.r, R=G.arcR, top=G.top, e=0.28;
+  var leftE=G.left+R, rightE=G.boardR-R;
+  if(b.x>=leftE && b.x<=rightE){
+    if(b.y<top+r){ b.y=top+r; if(b.vy<0) b.vy=-b.vy*0.25; b.vx*=0.985; return 1; }
+    return 0;
+  }
+  var isLeft=b.x<leftE;
+  var cx=isLeft? leftE : rightE, cy=top+R;
+  var dx=b.x-cx, dy=b.y-cy;
+  if(dy>=0) return 0;
+  if(isLeft? dx>0 : dx<0) return 0;
+  var d=Math.sqrt(dx*dx+dy*dy), lim=R-r;
+  if(d<=lim || d<0.001) return 0;
+  var ox=dx/d, oy=dy/d;
+  b.x=cx+ox*lim; b.y=cy+oy*lim;
+  var vo=b.vx*ox+b.vy*oy;
+  if(vo>0){
+    b.vx-=(1+e)*vo*ox; b.vy-=(1+e)*vo*oy;
+    var tx=-oy, ty=ox, vt=b.vx*tx+b.vy*ty;
+    b.vx-=vt*tx*0.22; b.vy-=vt*ty*0.22;
+    // 带一点随机，弹簧角度每次略有不同
+    b.vx+=(Math.random()-0.5)*CH*0.16;
+    return 1;
+  }
+  return 0;
+}
+function dividerCollide(b){
+  var hw=G.wallT*0.5, x=G.divX;
+  var cy=Math.max(G.divTop, Math.min(G.laneBottom, b.y));
+  var dx=b.x-x, dy=b.y-cy, d=Math.sqrt(dx*dx+dy*dy), min=b.r+hw;
+  if(d<min && d>0.001){
+    var nx=dx/d, ny=dy/d;
+    b.x=x+nx*min; b.y=cy+ny*min;
+    var vn=b.vx*nx+b.vy*ny;
+    if(vn<0){
+      b.vx-=(1+0.32)*vn*nx; b.vy-=(1+0.32)*vn*ny;
+      var tx=-ny, ty=nx, vt=b.vx*tx+b.vy*ty;
+      b.vx-=vt*tx*0.30; b.vy-=vt*ty*0.30;
+      return 1;
+    }
+  }
+  return 0;
 }
 
 /* ==================== 绘制 ==================== */
@@ -455,6 +624,7 @@ function draw(){
   ctx.clearRect(0,0,CW,CH);
   drawScene();
   drawBoard();
+  drawLane();
   drawSlots();
   drawWind();
   drawObstacles();
@@ -517,12 +687,14 @@ function drawScene(){
 }
 
 function drawBoard(){
-  var x=G.left-15, y=G.top-17, w=(G.right-G.left)+30, h=(G.holeY-G.top)+36;
+  var x=G.left-15, y=G.top-17, w=(G.boardR-G.left)+30, h=(G.holeY-G.top)+36;
+  // 上两角跟拱顶导轨同一个弧度，球贴着拱顶跑时不会跑到框外
+  var FR=G.arcR+13, BR2=28, RAD=[FR,FR,BR2,BR2], RAD2=[FR-7,FR-7,BR2-7,BR2-7];
 
   // 外投影
   ctx.save();
   ctx.shadowColor='rgba(0,0,0,.6)'; ctx.shadowBlur=34; ctx.shadowOffsetY=12;
-  roundRect(x,y,w,h,28);
+  roundRect(x,y,w,h,RAD);
   var bg=ctx.createLinearGradient(0,y,0,y+h);
   bg.addColorStop(0,'rgba(46,27,36,.95)');
   bg.addColorStop(.35,'rgba(33,19,27,.96)');
@@ -532,7 +704,7 @@ function drawBoard(){
   ctx.restore();
 
   ctx.save();
-  roundRect(x,y,w,h,28); ctx.clip();
+  roundRect(x,y,w,h,RAD); ctx.clip();
 
   // 漆面木纹
   ctx.globalAlpha=.055; ctx.strokeStyle='#FFD9A8'; ctx.lineWidth=1.4;
@@ -587,7 +759,7 @@ function drawBoard(){
   ctx.restore();
 
   // 侧壁：上亮下暗，做出厚度
-  roundRect(x,y,w,h,28);
+  roundRect(x,y,w,h,RAD);
   ctx.save();
   var bevel=ctx.createLinearGradient(0,y,0,y+h);
   bevel.addColorStop(0,'rgba(255,226,186,.5)');
@@ -598,9 +770,9 @@ function drawBoard(){
   ctx.restore();
 
   // 金框
-  roundRect(x,y,w,h,28);
+  roundRect(x,y,w,h,RAD);
   ctx.strokeStyle='rgba(232,192,122,.42)'; ctx.lineWidth=1.2; ctx.stroke();
-  roundRect(x+7,y+7,w-14,h-14,21);
+  roundRect(x+7,y+7,w-14,h-14,RAD2);
   ctx.strokeStyle='rgba(232,192,122,.12)'; ctx.lineWidth=1; ctx.stroke();
 
   // 四角铆钉
@@ -633,6 +805,64 @@ function drawBoard(){
   ctx.restore();
 }
 
+/* 右侧弹簧发射道：暗槽 + 向上箭头 + 弹簧托板 + 圆头隔墙 */
+function drawLane(){
+  var x0=G.laneL, x1=G.boardR, w=x1-x0, yT=G.top, yB=G.laneBottom;
+  var cx=(x0+x1)/2;
+
+  // 槽内暗部
+  ctx.save();
+  roundRect(x0-2, yT-4, w+4, yB-yT+8, [8,8,12,12]);
+  var lg=ctx.createLinearGradient(x0,0,x1,0);
+  lg.addColorStop(0,'rgba(0,0,0,.48)');
+  lg.addColorStop(.30,'rgba(255,214,160,.06)');
+  lg.addColorStop(.70,'rgba(255,214,160,.03)');
+  lg.addColorStop(1,'rgba(0,0,0,.50)');
+  ctx.fillStyle=lg; ctx.fill();
+  ctx.restore();
+
+  // 向上小箭头
+  ctx.save();
+  ctx.globalAlpha=.22; ctx.strokeStyle='#F0CE97'; ctx.lineWidth=1.6; ctx.lineJoin='round'; ctx.lineCap='round';
+  for(var i=0;i<3;i++){
+    var ay=G.rail-Math.max(40,CH*0.09)-i*Math.max(30,CH*0.065);
+    ctx.beginPath(); ctx.moveTo(cx-5.5,ay+5); ctx.lineTo(cx,ay-3); ctx.lineTo(cx+5.5,ay+5); ctx.stroke();
+  }
+  ctx.restore();
+
+  // 弹簧
+  var spTop=G.laneBottom-G.plungerRest+G.compressMax*S.compress;
+  var spBot=G.laneBottom-2;
+  var pad=w*0.17, n=7;
+  ctx.save();
+  ctx.lineCap='round'; ctx.lineJoin='round';
+  ctx.beginPath();
+  ctx.moveTo(cx,spTop);
+  for(var k=1;k<n;k++){
+    var yy=spTop+(spBot-spTop)*(k/n);
+    ctx.lineTo(cx+((k%2)?-pad:pad), yy);
+  }
+  ctx.lineTo(cx,spBot);
+  var sg=ctx.createLinearGradient(cx-pad,0,cx+pad,0);
+  sg.addColorStop(0,'#7E5A28'); sg.addColorStop(.45,'#F7E2AE'); sg.addColorStop(1,'#8A6A30');
+  ctx.strokeStyle=sg; ctx.lineWidth=Math.max(2,w*0.09); ctx.stroke();
+  // 托板
+  var ph=Math.max(5,CH*0.012);
+  roundRect(cx-w*0.40, spTop-ph, w*0.80, ph, ph*0.45);
+  var pg=ctx.createLinearGradient(0,spTop-ph,0,spTop);
+  pg.addColorStop(0,'#FFE9B8'); pg.addColorStop(.55,'#D7A656'); pg.addColorStop(1,'#8A5C22');
+  ctx.fillStyle=pg; ctx.fill();
+  ctx.restore();
+
+  // 隔墙（圆头厚墙）
+  var wt=G.wallT;
+  ctx.save();
+  roundRect(G.divX-wt/2, G.divTop-wt/2, wt, (G.laneBottom+6)-(G.divTop-wt/2), wt/2);
+  var wg=ctx.createLinearGradient(G.divX-wt/2,0,G.divX+wt/2,0);
+  wg.addColorStop(0,'#6E4220'); wg.addColorStop(.35,'#F6DCA6'); wg.addColorStop(.68,'#C08A42'); wg.addColorStop(1,'#5A3214');
+  ctx.fillStyle=wg; ctx.fill();
+  ctx.restore();
+}
 
 function drawSlots(){
   for(var k=0;k<9;k++){
@@ -797,7 +1027,9 @@ function ballGlyph(R){
 }
 function drawBall(){
   var b=S.ball;
-  if(!b || (S.phase!=='falling' && S.phase!=='settling')) return;
+  if(!b) return;
+  var rest=(S.phase==='ready'||S.phase==='charging');
+  if(!rest && S.phase!=='falling' && S.phase!=='settling') return;
   var settleP = S.phase==='settling'?Math.min(1,(performance.now()-S.settleAt)/380):0;
 
   // 拖尾
@@ -1038,16 +1270,16 @@ function homeView(){
   renderScoreBtn();
   S.playing=false; S.busy=false; S.holding=false; S.phase='idle'; S.ball=null;
   throwBtn.disabled=true;
-  throwBtn.innerHTML='按住蓄力 · 松手落珠<span class="sub">先点开始，再轮组上场</span>';
+  throwBtn.innerHTML='按住蓄力 · 松手发射<span class="sub">先点开始，再轮组上场</span>';
   var doneN=S.groups.filter(function(g){return g.done;}).length;
   renderBar();
   card.innerHTML=
     '<h1>福珠落湾</h1>'+
     '<div class="kicker">'+esc(S.title)+' · 课前 3 分钟破冰</div>'+
     '<ul class="rules">'+
-      '<li><i>1</i><span>每组分一个人上台：<b>按住 → 松手</b>，把一颗福珠放进弹珠台。</span></li>'+
+      '<li><i>1</i><span>每组分一个人上台：<b>按住拉弹簧 → 松手</b>，福珠从右侧发射道打上去。</span></li>'+
       '<li><i>2</i><span>九字（福禄寿喜财安康顺和）<b>每局重新洗位</b>，每个洞口的字都会换地方。</span></li>'+
-      '<li><i>3</i><span>珠子在钉阵里弹、被海风推，<b>弹进哪个洞就是那个字</b>。你只能瞄，不能决定。</span></li>'+
+      '<li><i>3</i><span>珠子撞上拱顶拐进钉阵，一路乱弹、被海风推，<b>弹进哪个洞就是那个字</b>。你只能控力度，管不了落点。</span></li>'+
       '<li><i>4</i><span>分档 5–20 分，投偏了也有保底彩头，全场拼成一幅字墙。</span></li>'+
     '</ul>'+
     '<div class="btnrow">'+
@@ -1093,10 +1325,11 @@ function startRound(idx,trial){
   overlay.classList.remove('show');
   if(!CVready) resize();
   rollSlots();
-  S.busy=false; S.ball=null; S.phase='idle'; S.playing=true; S.holding=false;
+  S.busy=false; S.phase='ready'; S.playing=true; S.holding=false;
+  readyBall(); S.compress=0;
   setPower(0);
   throwBtn.disabled=false;
-  throwBtn.innerHTML='按住蓄力 · 松手落珠<span class="sub">看准那个字，再松手</span>';
+  throwBtn.innerHTML='按住蓄力 · 松手发射<span class="sub">拉弹簧，福珠打上拱顶，落哪个字算哪个</span>';
   renderBar();
   if(!animating) loop();
 }
@@ -1124,7 +1357,7 @@ function renderWall(){
 function boardView(){
   S.playing=false; S.busy=false; S.holding=false;
   throwBtn.disabled=true;
-  throwBtn.innerHTML='按住蓄力 · 松手落珠<span class="sub">点「字榜」随时回来看</span>';
+  throwBtn.innerHTML='按住蓄力 · 松手发射<span class="sub">点「字榜」随时回来看</span>';
   var rows='', total=0, doneN=0;
   S.groups.forEach(function(g,i){
     if(g.done){ total+=g.score; doneN++; }
@@ -1219,6 +1452,12 @@ window.__demo=function(){
   d.forEach(function(a,i){ S.groups[i].done=true; S.groups[i].zi=a[1]; S.groups[i].score=a[2]; S.groups[i].style=a[3]; });
   S.cur=3; renderBar(); return 'ok';
 };
+window.__ready=function(p){
+  var tb=document.getElementById('trialBtn'); if(tb) tb.click();
+  S.phase='charging'; S.compress=0; setPower(p||0); draw();
+  S.freeze=true; draw();
+  return 'ok';
+};
 window.__pose=function(p,n){
   if(document.getElementById('startBtn')) document.getElementById('startBtn').click();
   if(document.getElementById('trialBtn')&&document.getElementById('trialBtn').offsetParent!==null){}
@@ -1244,6 +1483,32 @@ window.__stat=function(n){
   var med=gaps.length?gaps[Math.floor(gaps.length/2)].toFixed(3):'-';
   return 'hits '+gaps.length+', 间隔中位数 '+med+'s, <0.12s 连弹占比 '+(100*rattle/Math.max(1,gaps.length)).toFixed(1)+'%';
 };
+window.__byPower=function(n){
+  var rows=[];
+  for(var b=0;b<10;b++){
+    var hist=[0,0,0,0,0,0,0,0,0], reb=0, tm=0;
+    for(var i=0;i<n;i++){
+      rollSlots(); S.phase='charging'; setPower(b*10+5); launch();
+      var guard=0; while(S.phase==='falling' && guard++<5000){ step(0.011); }
+      var idx=S.phase==='settling'?S.hitIdx:(S.ball?Math.max(0,Math.min(8,Math.floor((S.ball.x-G.left)/G.binW))):0);
+      hist[idx]++; reb+=S.rebounces||0; tm+=S.t; S.phase='idle'; S.ball=null;
+    }
+    rows.push((b*10+5)+'%: '+hist.join(',')+' avgT='+(tm/n).toFixed(1)+' reb='+(reb/n).toFixed(1));
+  }
+  return rows.join('\n');
+};
+window.__path=function(p,n,noWind){
+  rollSlots(); if(noWind) S.wind=0; S.phase='charging'; setPower(p); launch();
+  var out=[], bad=false;
+  for(var i=0;i<(n||160);i++){
+    if(S.phase==='falling') step(0.011);
+    out.push(S.t.toFixed(2)+':'+Math.round(S.ball.x)+','+Math.round(S.ball.y)+' v'+Math.round(S.ball.vx)+','+Math.round(S.ball.vy)+(S.rail?' [rail '+Math.round(S.rail.v)+' phi'+Math.round(S.rail.phi*57.3)+']':'')+(S.rebounces?' r'+S.rebounces:'')+(S.phase==='settling'?' #'+S.hitIdx:''));
+    if(S.phase!=='falling') break;
+  }
+  return out.join(' | ');
+};
+window.__probe=function(){return JSON.stringify({p:Math.round(S.power||0),phase:S.phase,x:S.ball?Math.round(S.ball.x):-1,y:S.ball?Math.round(S.ball.y):-1,rail:!!S.rail,reb:S.rebounces||0});};
+window.__ginfo=function(){ return JSON.stringify({laneL:Math.round(G.laneL),boardR:Math.round(G.boardR),laneX:Math.round(G.laneX),divX:Math.round(G.divX),divTop:Math.round(G.divTop),arcR:Math.round(G.arcR),laneBottom:Math.round(G.laneBottom),plungerRest:Math.round(G.plungerRest),compressMax:Math.round(G.compressMax),pegGap:Math.round(G.pegGap),pegSp:Math.round(G.pegSp),yFirst:Math.round(G.pegY0)}); };
 window.__trace=function(n){
   window.__rec=true; var out=[];
   for(var j=0;j<n;j++){
@@ -1266,6 +1531,18 @@ window.__stat2=function(n){
   var avg=function(a){return (a.reduce(function(x,y){return x+y;},0)/a.length).toFixed(2);};
   var mx=Math.max.apply(null,tm).toFixed(2), mn=Math.min.apply(null,tm).toFixed(2);
   return 'fallTime avg '+avg(tm)+'s (min '+mn+' / max '+mx+'), pegHits avg '+avg(hits);
+};
+window.__slow=function(n){
+  var slow=[], mx=0, over=0, tr=[];
+  for(var i=0;i<n;i++){
+    rollSlots(); var pw=(Math.random()*100); S.phase='charging'; setPower(pw); launch();
+    var g=0, rec=[]; while(S.phase==='falling' && g++<6000){ step(0.011); if(g%16===0 && S.ball) rec.push(Math.round(S.ball.x)+','+Math.round(S.ball.y)); }
+    if(S.t>mx) mx=S.t;
+    if(S.t>3.2) slow.push(Math.round(pw)+'%:'+S.t.toFixed(1)+'s');
+    if(S.t>4.5){ over++; if(!tr.length) tr=rec.slice(0,90); }
+    S.phase='idle'; S.ball=null;
+  }
+  return 'n='+n+' max='+mx.toFixed(2)+' gt4.5='+over+' slow(>3.2)='+slow.length+' ['+slow.slice(0,14).join(' ')+']\nTRACE: '+tr.join(' ');
 };
 window.__audio=function(){ return actx? (actx.state+'/'+Math.round(actx.currentTime*100)/100) : 'none'; };
 window.__dbg=function(n,pct){
